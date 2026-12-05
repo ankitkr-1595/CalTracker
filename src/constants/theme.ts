@@ -1,54 +1,53 @@
-/**
- * Below are the colors that are used in the app. The colors are defined in the light and dark mode.
- * There are many other ways to style your app. For example, [Nativewind](https://www.nativewind.dev/), [Tamagui](https://tamagui.dev/), [unistyles](https://reactnativeunistyles.vercel.app), etc.
- */
-
 import '@/global.css';
 
 import { Platform } from 'react-native';
 
 export const Colors = {
   light: {
-    text: '#000000',
-    background: '#ffffff',
-    backgroundElement: '#F0F0F3',
-    backgroundSelected: '#E0E1E6',
-    textSecondary: '#60646C',
+    text: '#0B0B0F',
+    textSecondary: '#6B6F7A',
+    background: '#F5F5F7',
+    card: '#FFFFFF',
+    cardMuted: '#EEEEF1',
+    border: '#E3E3E8',
+    primary: '#0B0B0F',
+    onPrimary: '#FFFFFF',
+    calories: '#FF6B2C',
+    protein: '#EF4867',
+    carbs: '#F2A93B',
+    fat: '#3D8BF2',
+    fiber: '#2BA88A',
+    success: '#1FB869',
+    danger: '#E5484D',
+    track: '#ECECF0',
   },
   dark: {
-    text: '#ffffff',
+    text: '#F5F5F7',
+    textSecondary: '#9CA0AB',
     background: '#000000',
-    backgroundElement: '#212225',
-    backgroundSelected: '#2E3135',
-    textSecondary: '#B0B4BA',
+    card: '#151518',
+    cardMuted: '#1F1F23',
+    border: '#2A2A30',
+    primary: '#F5F5F7',
+    onPrimary: '#0B0B0F',
+    calories: '#FF7A40',
+    protein: '#FF5C7A',
+    carbs: '#FFBA4F',
+    fat: '#5C9EFF',
+    fiber: '#3CC9A3',
+    success: '#2BD07B',
+    danger: '#FF6369',
+    track: '#26262B',
   },
 } as const;
 
-export type ThemeColor = keyof typeof Colors.light & keyof typeof Colors.dark;
+export type Palette = { [K in keyof typeof Colors.light]: string };
+export type ThemeColor = keyof Palette;
 
 export const Fonts = Platform.select({
-  ios: {
-    /** iOS `UIFontDescriptorSystemDesignDefault` */
-    sans: 'system-ui',
-    /** iOS `UIFontDescriptorSystemDesignSerif` */
-    serif: 'ui-serif',
-    /** iOS `UIFontDescriptorSystemDesignRounded` */
-    rounded: 'ui-rounded',
-    /** iOS `UIFontDescriptorSystemDesignMonospaced` */
-    mono: 'ui-monospace',
-  },
-  default: {
-    sans: 'normal',
-    serif: 'serif',
-    rounded: 'normal',
-    mono: 'monospace',
-  },
-  web: {
-    sans: 'var(--font-display)',
-    serif: 'var(--font-serif)',
-    rounded: 'var(--font-rounded)',
-    mono: 'var(--font-mono)',
-  },
+  ios: { sans: 'system-ui', rounded: 'ui-rounded', mono: 'ui-monospace' },
+  web: { sans: 'var(--font-display)', rounded: 'var(--font-rounded)', mono: 'var(--font-mono)' },
+  default: { sans: 'normal', rounded: 'normal', mono: 'monospace' },
 });
 
 export const Spacing = {
@@ -61,5 +60,6 @@ export const Spacing = {
   six: 64,
 } as const;
 
-export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
-export const MaxContentWidth = 800;
+export const Radius = { sm: 10, md: 16, lg: 24, pill: 999 } as const;
+
+export const MaxContentWidth = 640;
