@@ -3,9 +3,10 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { Platform } from 'react-native';
 
 async function resize(uri: string, maxWidth: number, compress: number) {
+  // Decode once: the rendered image gives the size and is the source to resize.
   // Explicit dimensions: an auto (null) height breaks the web canvas backend.
   const original = await ImageManipulator.manipulate(uri).renderAsync();
-  const context = ImageManipulator.manipulate(uri);
+  const context = ImageManipulator.manipulate(original);
   if (original.width > maxWidth) {
     context.resize({ width: maxWidth, height: Math.round((original.height / original.width) * maxWidth) });
   }

@@ -12,17 +12,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { bmiCategory } from '@/lib/targets';
 
 /** Dark pill button with an orange arrow, shared by the intro and each step. */
-export function PrimaryCta({
-  title,
-  onPress,
-  disabled,
-  icon = 'right',
-}: {
-  title: string;
-  onPress: () => void;
-  disabled?: boolean;
-  icon?: 'right' | 'check';
-}) {
+export function PrimaryCta({ title, onPress, disabled }: { title: string; onPress: () => void; disabled?: boolean }) {
   const theme = useTheme();
   return (
     <Pressable
@@ -38,12 +28,9 @@ export function PrimaryCta({
           transform: [{ scale: pressed && !disabled ? 0.98 : 1 }],
         },
       ]}>
-      <Text variant="heading" style={{ color: theme.onPrimary, flex: 1 }}>
+      <Text variant="heading" numberOfLines={1} style={{ color: theme.onPrimary, textAlign: 'center' }}>
         {title}
       </Text>
-      <View style={[styles.ctaArrow, { backgroundColor: theme.calories }]}>
-        <Icon name={icon} size={22} color="#fff" />
-      </View>
     </Pressable>
   );
 }
@@ -94,7 +81,7 @@ export function OnboardingStep({
   onBack: () => void;
   children: ReactNode;
   footerNote?: string;
-  cta: { title: string; onPress: () => void; disabled?: boolean; icon?: 'right' | 'check' };
+  cta: { title: string; onPress: () => void; disabled?: boolean };
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -389,14 +376,12 @@ export function BmiGauge({ value, target }: { value: number; target?: number }) 
 
 const styles = StyleSheet.create({
   cta: {
-    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     height: 60,
-    paddingLeft: Spacing.four,
-    paddingRight: 6,
+    paddingHorizontal: Spacing.four,
     borderRadius: Radius.pill,
   },
-  ctaArrow: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

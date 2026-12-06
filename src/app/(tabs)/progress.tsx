@@ -317,7 +317,6 @@ export default function ProgressScreen() {
             />
             <PrimaryCta
               title={`Show ${daysBetween(sheet.from, sheet.to)} days`}
-              icon="check"
               onPress={() => {
                 setFrom(sheet.from);
                 setTo(sheet.to);

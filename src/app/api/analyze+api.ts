@@ -1,3 +1,4 @@
+import { createClient } from '@supabase/supabase-js';
 import * as z from 'zod/v4';
 
 import type { FoodAnalysis } from '@/lib/types';
@@ -56,26 +57,77 @@ Give your single best estimate, not a range. Account for likely cooking oils, sa
 
 const MAX_BASE64_LENGTH = 7_000_000; // ~5 MB image
 const MAX_TEXT_LENGTH = 300;
+/** Refuse oversized requests before reading them into memory. */
+const MAX_BODY_BYTES = MAX_BASE64_LENGTH + 1_000;
+
+const RequestSchema = z.union([
+  z.strictObject({
+    // The app always sends a base64 JPEG, which starts with "/9j/".
+    image: z
+      .string()
+      .max(MAX_BASE64_LENGTH)
+      .regex(/^\/9j\/[A-Za-z0-9+/]+={0,2}$/),
+  }),
+  z.strictObject({ text: z.string().trim().min(1).max(MAX_TEXT_LENGTH) }),
+]);
+
+const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL?.trim();
+const SUPABASE_KEY = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
+
+/**
+ * Only signed-in users may spend the AI key, within a daily allowance. Supabase checks the
+ * caller's token and counts the estimate in one call (see supabase/migrations/*_ai_usage.sql).
+ * Returns a response to send instead, or null to go ahead.
+ */
+async function authorize(request: Request): Promise<Response | null> {
+  const token = request.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1];
+  if (!token) return Response.json({ error: 'Please log in again.' }, { status: 401 });
+  if (!SUPABASE_URL || !SUPABASE_KEY) {
+    console.error('Supabase is not configured on the server');
+    return Response.json({ error: 'AI estimates are unavailable right now.' }, { status: 503 });
+  }
+  const db = createClient(SUPABASE_URL, SUPABASE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  });
+  const { data: allowed, error } = await db.rpc('consume_ai_estimate');
+  if (error) {
+    // PostgREST answers a bad or expired token with a JWT error (PGRST3xx) or 401.
+    const authProblem = error.code?.startsWith('PGRST3') || /jwt|token|permission/i.test(error.message);
+    if (authProblem) return Response.json({ error: 'Please log in again.' }, { status: 401 });
+    console.error('Could not check AI allowance', error);
+    return Response.json({ error: 'AI estimates are unavailable right now.' }, { status: 503 });
+  }
+  if (!allowed) {
+    return Response.json({ error: 'You have used today’s AI estimates. Try again tomorrow.' }, { status: 429 });
+  }
+  return null;
+}
 
 export async function POST(request: Request) {
-  let image: unknown;
-  let text: unknown;
-  try {
-    ({ image, text } = await request.json());
-  } catch {
-    return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
-  }
-  const hasImage = typeof image === 'string' && image.length > 0;
-  const description = typeof text === 'string' ? text.trim() : '';
-  if (!hasImage && !description) {
-    return Response.json({ error: 'Send a base64 "image" or a "text" description.' }, { status: 400 });
-  }
-  if (hasImage && (image as string).length > MAX_BASE64_LENGTH) {
+  const size = Number(request.headers.get('content-length') ?? 0);
+  if (size > MAX_BODY_BYTES) {
     return Response.json({ error: 'Image is too large.' }, { status: 413 });
   }
-  if (description.length > MAX_TEXT_LENGTH) {
-    return Response.json({ error: 'Description is too long.' }, { status: 413 });
+  let raw: unknown;
+  try {
+    const text = await request.text();
+    if (text.length > MAX_BODY_BYTES) return Response.json({ error: 'Image is too large.' }, { status: 413 });
+    raw = JSON.parse(text);
+  } catch {
+    return Response.json({ error: 'Invalid request.' }, { status: 400 });
   }
+  const input = RequestSchema.safeParse(raw);
+  if (!input.success) {
+    return Response.json({ error: 'Send a JPEG photo or a short description.' }, { status: 400 });
+  }
+
+  const denied = await authorize(request);
+  if (denied) return denied;
+
+  const hasImage = 'image' in input.data;
+  const image = 'image' in input.data ? input.data.image : '';
+  const description = 'text' in input.data ? input.data.text : '';
   const userContent = hasImage
     ? [
         { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${image}` } },
@@ -85,17 +137,22 @@ export async function POST(request: Request) {
 
   const apiKey = process.env.EXPLABS_API_KEY;
   if (!apiKey) {
-    return Response.json({ error: 'Server has no EXPLABS_API_KEY. Add it to .env and restart.' }, { status: 500 });
+    console.error('EXPLABS_API_KEY is not set');
+    return Response.json({ error: 'AI estimates are unavailable right now.' }, { status: 503 });
   }
 
   let res: Response;
   try {
     res = await fetch(EXPLABS_URL, {
       method: 'POST',
+      // Stop before the app's own 45 s limit so the user gets a clear message.
+      signal: AbortSignal.timeout(40_000),
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: MODEL,
         max_tokens: 16000,
+        // Measured on the same photo: ~7.7 s vs ~10.9 s at the default, with similar estimates.
+        reasoning_effort: 'low',
         response_format: {
           type: 'json_schema',
           json_schema: { name: 'food_analysis', strict: true, schema: FOOD_JSON_SCHEMA },
@@ -117,10 +174,8 @@ export async function POST(request: Request) {
     const message: string = body?.error?.message ?? '';
     console.error('Explabs API error', res.status, message);
     if (res.status === 401) {
-      return Response.json(
-        { error: 'Server is missing a valid EXPLABS_API_KEY. Add it to .env and restart.' },
-        { status: 500 },
-      );
+      console.error('EXPLABS_API_KEY was rejected');
+      return Response.json({ error: 'AI estimates are unavailable right now.' }, { status: 503 });
     }
     if (res.status === 429) {
       const outOfQuota = body?.error?.code === 'insufficient_quota';
