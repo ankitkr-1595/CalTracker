@@ -1,12 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AppState as AppLifecycle } from 'react-native';
 
 import { todayKey } from '@/lib/date';
 import { goalsOn, withGoalChange } from '@/lib/goals';
+import { clearEstimateCache } from '@/lib/estimate-cache';
 import { deleteImage } from '@/lib/images';
 import { syncNotifications } from '@/lib/notifications';
 import { currentStreak, dayStatus, groupByDate, proteinGoalHit, STREAK_MILESTONES, sumMacros } from '@/lib/stats';
-import { localRepository as repo } from '@/lib/storage';
+import { adoptLegacyData, localRepositoryFor } from '@/lib/storage';
+import { flush, pull, queueAll, queueEntryChanges, queueSettings } from '@/lib/sync';
 import { DEFAULT_SETTINGS, type FoodEntry, type Macros, type Settings } from '@/lib/types';
+import { useAuth } from '@/store/auth';
 
 export type Celebration = {
   id: number;
@@ -48,8 +52,18 @@ function newId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** How long a first sign-in on this device waits for the account's data before showing the app. */
+const FIRST_SYNC_WAIT_MS = 6000;
+
 export function AppStoreProvider({ children }: { children: ReactNode }) {
-  const [hydrated, setHydrated] = useState(false);
+  const { session } = useAuth();
+  const userId = session?.user.id ?? null;
+  // Whose data is loaded. Derived so that switching accounts is "not hydrated" on the very
+  // same render (otherwise the app could briefly route on the previous account's data).
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const hydrated = userId ? loadedFor === userId : true;
+  const repo = useMemo(() => (userId ? localRepositoryFor(userId) : null), [userId]);
+  const syncRef = useRef<() => Promise<void>>(async () => {});
   const [entries, setEntries] = useState<FoodEntry[]>([]);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [celebration, setCelebration] = useState<Celebration | null>(null);
@@ -59,15 +73,60 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const entriesRef = useRef(entries);
   const settingsRef = useRef(settings);
 
+  const apply = useCallback((e: FoodEntry[], s: Settings) => {
+    entriesRef.current = e;
+    settingsRef.current = s;
+    setEntries(e);
+    setSettings(s);
+  }, []);
+  const current = useCallback(() => ({ entries: entriesRef.current, settings: settingsRef.current }), []);
+
+  // Load the signed-in account: this device's copy first, then merge in the server's.
   useEffect(() => {
-    Promise.all([repo.loadEntries(), repo.loadSettings()])
-      .then(([e, s]) => {
-        entriesRef.current = e;
-        settingsRef.current = s;
-        setEntries(e);
-        setSettings(s);
-      })
-      .finally(() => setHydrated(true));
+    if (!userId || !repo) {
+      // Signed out: no screen reads this data, and the next account's load replaces it
+      // (`hydrated` is false until it has).
+      syncRef.current = async () => {};
+      return;
+    }
+    let cancelled = false;
+    const syncNow = async () => {
+      const merged = await pull(userId, current);
+      if (cancelled || !merged) return;
+      apply(merged.entries, merged.settings);
+      await Promise.all([repo.saveEntries(merged.entries), repo.saveSettings(merged.settings)]);
+      await flush(userId, current);
+    };
+    syncRef.current = syncNow;
+    (async () => {
+      // Meals logged before accounts existed belong to the first account that logs in here.
+      const adopted = await adoptLegacyData(userId);
+      const [e, s] = await Promise.all([repo.loadEntries(), repo.loadSettings()]);
+      if (cancelled) return;
+      if (adopted) await queueAll(userId, e);
+      apply(e, s);
+      if (e.length > 0 || s.onboarded) {
+        // Show this device's copy straight away and refresh in the background.
+        setLoadedFor(userId);
+        syncNow();
+      } else {
+        // Nothing here yet (new device or reinstall): wait briefly for the account's data,
+        // so a returning user isn't sent through setup again.
+        await Promise.race([syncNow(), new Promise((r) => setTimeout(r, FIRST_SYNC_WAIT_MS))]);
+        if (!cancelled) setLoadedFor(userId);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, repo, apply, current]);
+
+  // Coming back to the app: upload anything queued and pick up changes from other devices.
+  useEffect(() => {
+    const sub = AppLifecycle.addEventListener('change', (state) => {
+      if (state === 'active') syncRef.current().catch(() => {});
+    });
+    return () => sub.remove();
   }, []);
 
   const totalsByDate = useMemo(() => {
@@ -85,11 +144,19 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     syncNotifications(settings, entries, streak).catch((err) => console.warn('Notification sync failed', err));
   }, [hydrated, settings, entries, streak]);
 
-  const persistEntries = useCallback(async (next: FoodEntry[]) => {
-    entriesRef.current = next;
-    setEntries(next);
-    await repo.saveEntries(next);
-  }, []);
+  const persistEntries = useCallback(
+    async (next: FoodEntry[]) => {
+      const prev = entriesRef.current;
+      entriesRef.current = next;
+      setEntries(next);
+      if (!userId || !repo) return;
+      await repo.saveEntries(next);
+      queueEntryChanges(userId, prev, next)
+        .then(() => flush(userId, current))
+        .catch(() => {});
+    },
+    [userId, repo, current],
+  );
 
   const addEntry = useCallback(
     async (input: NewEntry) => {
@@ -145,24 +212,35 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [persistEntries],
   );
 
-  const updateSettings = useCallback(async (patch: Partial<Settings>) => {
-    const prev = settingsRef.current;
-    // Changing targets records them from today, so past days keep the targets they had.
-    const goalHistory = patch.goals ? withGoalChange(prev, patch.goals) : prev.goalHistory;
-    const next = { ...prev, ...patch, goalHistory };
-    settingsRef.current = next;
-    setSettings(next);
-    await repo.saveSettings(next);
-  }, []);
+  const updateSettings = useCallback(
+    async (patch: Partial<Settings>) => {
+      const prev = settingsRef.current;
+      // Changing targets records them from today, so past days keep the targets they had.
+      const goalHistory = patch.goals ? withGoalChange(prev, patch.goals) : prev.goalHistory;
+      const next = { ...prev, ...patch, goalHistory };
+      settingsRef.current = next;
+      setSettings(next);
+      if (!userId || !repo) return;
+      await repo.saveSettings(next);
+      queueSettings(userId)
+        .then(() => flush(userId, current))
+        .catch(() => {});
+    },
+    [userId, repo, current],
+  );
 
+  /** Erases the account's meals and settings, here and on the server. */
   const resetAll = useCallback(async () => {
-    entriesRef.current.forEach((e) => deleteImage(e.imageUri));
+    const prev = entriesRef.current;
+    prev.forEach((e) => deleteImage(e.imageUri));
+    apply([], DEFAULT_SETTINGS);
+    await clearEstimateCache();
+    if (!userId || !repo) return;
     await repo.clear();
-    entriesRef.current = [];
-    settingsRef.current = DEFAULT_SETTINGS;
-    setEntries([]);
-    setSettings(DEFAULT_SETTINGS);
-  }, []);
+    await queueEntryChanges(userId, prev, []);
+    await queueSettings(userId);
+    flush(userId, current).catch(() => {});
+  }, [userId, repo, apply, current]);
 
   const value = useMemo<AppState>(
     () => ({

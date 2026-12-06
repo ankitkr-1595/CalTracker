@@ -230,7 +230,8 @@ export default function SettingsScreen() {
       <Card>
         <Text variant="caption" color="textSecondary">
           Calorie and macro values from photos are AI estimates and can be off, especially for sauces, oils and mixed
-          dishes. Adjust them before logging when something looks wrong. All data is stored on this device.
+          dishes. Adjust them before logging when something looks wrong. Your meals and goals are saved to your account
+          and sync across your devices; meal photos stay on this device.
         </Text>
         <Button title="View intro again" variant="secondary" onPress={() => router.push('/welcome')} />
         <Button

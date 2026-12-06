@@ -1,24 +1,13 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
-import Animated, { FadeIn, FadeInDown, ZoomIn } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Pressable, StyleSheet, View } from 'react-native';
 
-import { HERO_HEIGHT, HERO_WIDTH, HeroArt } from '@/components/hero-art';
+import { IntroScreen } from '@/components/intro';
 import { Icon } from '@/components/icon';
-import { Logo } from '@/components/logo';
-import {
-  BmiGauge,
-  MeasureCard,
-  OnboardingStep,
-  OptionTile,
-  PrimaryCta,
-  Section,
-  Segmented,
-} from '@/components/onboarding';
+import { BmiGauge, MeasureCard, OnboardingStep, OptionTile, Section, Segmented } from '@/components/onboarding';
 import { NumberStepper } from '@/components/stepper';
 import { IconButton, Text } from '@/components/ui';
-import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
+import { Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { notificationsSupported, requestNotificationPermission } from '@/lib/notifications';
 import {
@@ -46,7 +35,9 @@ import {
   WEIGHT_GOALS,
 } from '@/lib/targets';
 import type { ActivityLevel, BodyProfile, Gender, Goals, WeightGoal } from '@/lib/types';
+import { supabase } from '@/lib/supabase';
 import { useApp } from '@/store/app-store';
+import { useAuth } from '@/store/auth';
 
 type Draft = Omit<BodyProfile, 'gender'> & { gender: Gender | null };
 
@@ -62,12 +53,12 @@ const DEFAULT_DRAFT: Draft = {
 };
 
 export default function WelcomeScreen() {
-  const theme = useTheme();
-  const insets = useSafeAreaInsets();
-  const window = useWindowDimensions();
   const { settings, updateSettings } = useApp();
   const params = useLocalSearchParams<{ step?: string }>();
-  const [step, setStep] = useState<'intro' | 'profile' | 'goal'>(params.step === 'profile' ? 'profile' : 'intro');
+  const [step, setStep] = useState<'intro' | 'profile' | 'goal'>(
+    // First-time users saw the intro before logging in, so they start on the profile step.
+    params.step === 'profile' || !settings.onboarded ? 'profile' : 'intro',
+  );
   const [draft, setDraft] = useState<Draft>(settings.profile ?? DEFAULT_DRAFT);
   const [goals, setGoals] = useState<Goals>(settings.goals);
   const update = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }));
@@ -149,6 +140,7 @@ export default function WelcomeScreen() {
         onBack={leaveProfile}
         footerNote={draft.gender ? undefined : 'Choose a gender to continue'}
         cta={{ title: 'Continue', disabled: !profile, onPress: toGoalStep }}>
+        {!settings.onboarded && <SignedInAs />}
         <Section title="Gender">
           <View style={styles.tileRow}>
             {GENDERS.map((g) => (
@@ -258,7 +250,7 @@ export default function WelcomeScreen() {
             ? 'Next we’ll ask to send you meal reminders and streak alerts.'
             : undefined
         }
-        cta={{ title: settings.onboarded ? 'Save targets' : 'Start tracking', icon: 'check', onPress: finish }}>
+        cta={{ title: settings.onboarded ? 'Save targets' : 'Start tracking', onPress: finish }}>
         <Section title="Goal">
           <View style={{ gap: Spacing.two }}>
             {[WEIGHT_GOALS.slice(0, 2), WEIGHT_GOALS.slice(2)].map((row, i) => (
@@ -304,56 +296,30 @@ export default function WelcomeScreen() {
     );
   }
 
-  // Shrink the hero on small phones so the whole intro fits without scrolling.
-  // ~400 is the logo, headline, button and spacing below and above it.
-  const heroScale = Math.max(
-    0.7,
-    Math.min(
-      1,
-      (Math.min(window.width, MaxContentWidth) - Spacing.four * 2) / HERO_WIDTH,
-      (window.height - insets.top - insets.bottom - 400) / HERO_HEIGHT,
-    ),
-  );
-
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: theme.background }}
-      contentContainerStyle={[
-        styles.intro,
-        {
-          paddingTop: insets.top + Spacing.four,
-          paddingBottom: insets.bottom + Spacing.four,
-        },
-      ]}>
-      <Animated.View entering={FadeIn.duration(400)} style={styles.brand}>
-        <Logo size={30} />
-      </Animated.View>
+    <IntroScreen
+      ctaTitle={settings.onboarded ? 'Done' : 'Get started'}
+      onPress={() => (settings.onboarded ? router.back() : setStep('profile'))}
+      caption={settings.onboarded ? undefined : '2 quick steps · under a minute'}
+    />
+  );
+}
 
-      <Animated.View entering={ZoomIn.springify().damping(14)} style={styles.heroArea}>
-        <HeroArt scale={heroScale} />
-      </Animated.View>
-
-      <View style={styles.bottom}>
-        <Animated.View entering={FadeInDown.delay(150).springify().damping(16)} style={styles.headline}>
-          <Text style={styles.bigTitle}>
-            AI nutrition,{'\n'}made <Text style={[styles.bigTitle, { color: theme.calories }]}>simple</Text>
-          </Text>
-          <Text color="textSecondary">From snapping to tracking — everything happens automatically.</Text>
-        </Animated.View>
-
-        <Animated.View entering={FadeInDown.delay(300).springify().damping(16)} style={styles.cta}>
-          <PrimaryCta
-            title={settings.onboarded ? 'Done' : 'Get started'}
-            onPress={() => (settings.onboarded ? router.back() : setStep('profile'))}
-          />
-          {!settings.onboarded && (
-            <Text variant="caption" color="textSecondary" style={{ textAlign: 'center' }}>
-              2 quick steps · under a minute
-            </Text>
-          )}
-        </Animated.View>
-      </View>
-    </ScrollView>
+/** New accounts can't reach the profile menu until setup is done, so offer a way out here. */
+function SignedInAs() {
+  const { session } = useAuth();
+  if (!session?.user.email) return null;
+  return (
+    <View style={styles.signedInAs}>
+      <Text variant="caption" color="textSecondary" numberOfLines={1} style={{ flexShrink: 1 }}>
+        Signed in as {session.user.email}
+      </Text>
+      <Pressable accessibilityRole="button" hitSlop={8} onPress={() => supabase?.auth.signOut()}>
+        <Text variant="caption" color="calories" style={{ fontWeight: '700' }}>
+          Log out
+        </Text>
+      </Pressable>
+    </View>
   );
 }
 
@@ -696,27 +662,8 @@ function PlanCard({
 }
 
 const styles = StyleSheet.create({
+  signedInAs: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two, marginTop: -Spacing.two },
   paceStepper: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  intro: {
-    flexGrow: 1,
-    width: '100%',
-    maxWidth: MaxContentWidth,
-    alignSelf: 'center',
-    paddingHorizontal: Spacing.four,
-    justifyContent: 'space-between',
-    gap: Spacing.four,
-  },
-  brand: { flexDirection: 'row', alignItems: 'center' },
-  heroArea: { alignItems: 'center' },
-  bottom: { gap: Spacing.four },
-  headline: { gap: Spacing.two },
-  bigTitle: {
-    fontSize: 38,
-    lineHeight: 42,
-    fontWeight: '800',
-    letterSpacing: -1,
-  },
-  cta: { gap: Spacing.three },
   tileRow: { flexDirection: 'row', gap: Spacing.two },
   card: { borderRadius: Radius.lg, borderWidth: 1, padding: Spacing.three, gap: Spacing.three },
   paceRow: { flexDirection: 'row', gap: 6 },

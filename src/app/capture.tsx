@@ -35,7 +35,7 @@ export default function CaptureScreen() {
     setBusy(true);
     try {
       if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      const photo = await cameraRef.current.takePictureAsync({ quality: 0.8 });
+      const photo = await cameraRef.current.takePictureAsync({ quality: 0.5 });
       if (photo?.uri) goToReview(photo.uri);
     } finally {
       setBusy(false);
@@ -43,7 +43,7 @@ export default function CaptureScreen() {
   };
 
   const pickFromLibrary = async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.8 });
+    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.5 });
     if (!result.canceled && result.assets[0]) goToReview(result.assets[0].uri);
   };
 
@@ -82,8 +82,20 @@ export default function CaptureScreen() {
           <Text style={{ color: '#bbb', textAlign: 'center' }}>
             Allow camera access to photograph your food. AI estimates the calories and macros in seconds.
           </Text>
-          <Button title="Allow camera" icon="camera" variant="secondary" onPress={requestPermission} style={{ alignSelf: 'stretch' }} />
-          <Button title="Choose from library" icon="gallery" variant="secondary" onPress={pickFromLibrary} style={{ alignSelf: 'stretch' }} />
+          <Button
+            title="Allow camera"
+            icon="camera"
+            variant="secondary"
+            onPress={requestPermission}
+            style={{ alignSelf: 'stretch' }}
+          />
+          <Button
+            title="Choose from library"
+            icon="gallery"
+            variant="secondary"
+            onPress={pickFromLibrary}
+            style={{ alignSelf: 'stretch' }}
+          />
         </View>
       </View>
     );
@@ -113,13 +125,23 @@ export default function CaptureScreen() {
       </View>
 
       <View style={[styles.controls, { paddingBottom: insets.bottom + Spacing.four }]}>
-        <IconButton icon="gallery" label="Choose from library" color="#fff" background={OVERLAY} size={52} onPress={pickFromLibrary} />
+        <IconButton
+          icon="gallery"
+          label="Choose from library"
+          color="#fff"
+          background={OVERLAY}
+          size={52}
+          onPress={pickFromLibrary}
+        />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Take photo"
           disabled={!ready || busy}
           onPress={takePhoto}
-          style={({ pressed }) => [styles.shutter, { opacity: ready ? 1 : 0.5, transform: [{ scale: pressed ? 0.92 : 1 }] }]}>
+          style={({ pressed }) => [
+            styles.shutter,
+            { opacity: ready ? 1 : 0.5, transform: [{ scale: pressed ? 0.92 : 1 }] },
+          ]}>
           <View style={styles.shutterInner} />
         </Pressable>
         <IconButton
@@ -148,7 +170,15 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: Spacing.three,
   },
-  permission: { flex: 1, justifyContent: 'center', padding: Spacing.four, gap: Spacing.three, maxWidth: 480, width: '100%', alignSelf: 'center' },
+  permission: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: Spacing.four,
+    gap: Spacing.three,
+    maxWidth: 480,
+    width: '100%',
+    alignSelf: 'center',
+  },
   frameWrap: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: Spacing.three },
   frame: { width: '78%', maxWidth: 420, aspectRatio: 1 },
   corner: { position: 'absolute', width: 36, height: 36, borderColor: '#fff', borderRadius: 6 },

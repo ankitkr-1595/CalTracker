@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, TextInput, View, type TextStyle } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -22,7 +22,7 @@ import {
   toDateKey,
   todayKey,
 } from '@/lib/date';
-import { persistImage } from '@/lib/images';
+import { deleteImage, persistImage } from '@/lib/images';
 import { MEAL_TYPES, type FoodAnalysis, type FoodItem, type Macros, type MealType, type Serving } from '@/lib/types';
 import { useApp } from '@/store/app-store';
 
@@ -168,6 +168,23 @@ export default function ReviewScreen() {
   const existing = params.id ? entries.find((e) => e.id === params.id) : undefined;
   // Captured once so clearing the pending photo later doesn't blank the screen.
   const [photoUri] = useState(() => (existing || params.manual ? null : pendingPhotoUri));
+  // The saved thumbnail is made in the background while the AI works, so Log meal is instant.
+  const [thumbnail] = useState(() =>
+    photoUri ? persistImage(photoUri).catch(() => undefined) : Promise.resolve(undefined),
+  );
+  const thumbnailSaved = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      // Closed without logging: remove the thumbnail made in advance. Deferred so a
+      // development-mode remount (which runs this cleanup and re-mounts) keeps it.
+      setTimeout(() => {
+        if (!mounted.current && !thumbnailSaved.current) thumbnail.then(deleteImage);
+      }, 0);
+    };
+  }, [thumbnail]);
   const isNew = !existing;
 
   const [form, setForm] = useState<Form>(() =>
@@ -199,6 +216,10 @@ export default function ReviewScreen() {
   const [estimating, setEstimating] = useState(false);
   const [estimateError, setEstimateError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<FoodAnalysis | null>(null);
+  /** The estimate was reused from the device's saved estimates (no AI used). */
+  const [fromCache, setFromCache] = useState(false);
+  /** Skip the saved estimate on the next photo analysis (Re-estimate). */
+  const freshPhoto = useRef(false);
   const [status, setStatus] = useState<'idle' | 'analyzing' | 'error'>(photoUri ? 'analyzing' : 'idle');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -226,10 +247,13 @@ export default function ReviewScreen() {
   useEffect(() => {
     if (!photoUri) return;
     let cancelled = false;
-    analyzeFoodPhoto(photoUri).then(
-      (result) => {
+    const fresh = freshPhoto.current;
+    freshPhoto.current = false;
+    analyzeFoodPhoto(photoUri, { fresh }).then(
+      ({ analysis: result, cached }) => {
         if (cancelled) return;
         applyAnalysis(result, { pictured: true });
+        setFromCache(cached);
         setForm((f) => ({ ...f, name: result.name }));
         setStatus('idle');
       },
@@ -243,6 +267,17 @@ export default function ReviewScreen() {
       cancelled = true;
     };
   }, [photoUri, attempt]);
+
+  /** Ignore the saved estimate and ask the AI again (the new answer replaces it). */
+  const reEstimate = () => {
+    setFromCache(false);
+    if (photoUri) {
+      freshPhoto.current = true;
+      retry();
+    } else {
+      estimateFromName({ fresh: true });
+    }
+  };
 
   const retry = () => {
     setStatus('analyzing');
@@ -269,15 +304,22 @@ export default function ReviewScreen() {
     );
   }
 
-  const estimateFromName = async () => {
+  const estimateFromName = async ({ fresh = false } = {}) => {
     const food = form.name.trim();
     if (!food || amount <= 0) return;
     setEstimating(true);
     setEstimateError(null);
     try {
-      const result = await analyzeFoodText(`${food}: ${formatAmount(amount, unit)}`);
+      const { analysis: result, cached } = await analyzeFoodText(
+        food,
+        amount,
+        unit,
+        `${food}: ${formatAmount(amount, unit)}`,
+        { fresh },
+      );
       if (!result.isFood) setEstimateError('That doesn’t look like a food. Try a name like “Boiled eggs”.');
       else {
+        setFromCache(cached);
         // A weight in grams is exact, so fit the estimate to it.
         applyAnalysis(unit === 'g' ? scaleAnalysisTo(result, amount) : result, { pictured: false });
         setQuantity({ amount, unit });
@@ -357,7 +399,8 @@ export default function ReviewScreen() {
           ...(breakdown || analysis ? { items: savedItems() } : null),
         });
       } else {
-        const imageUri = photoUri ? await persistImage(photoUri).catch(() => undefined) : undefined;
+        const imageUri = await thumbnail;
+        thumbnailSaved.current = true;
         await addEntry({
           ...form,
           name,
@@ -553,7 +596,7 @@ export default function ReviewScreen() {
                   : 'Estimate calories'
             }
             disabled={!form.name.trim() || estimating}
-            onPress={estimateFromName}
+            onPress={() => estimateFromName()}
           />
           <Pressable
             accessibilityRole="button"
@@ -598,7 +641,7 @@ export default function ReviewScreen() {
               <View style={styles.confidence}>
                 <Icon name="sparkles" size={12} color="#fff" />
                 <Text variant="caption" style={{ color: '#fff' }}>
-                  AI estimate · {analysis.confidence} confidence
+                  {fromCache ? 'Saved estimate · no AI used' : `AI estimate · ${analysis.confidence} confidence`}
                 </Text>
               </View>
             )}
@@ -942,6 +985,25 @@ export default function ReviewScreen() {
                     </Text>
                   </View>
                 ) : null}
+
+                {fromCache && isNew && (
+                  <View style={styles.note}>
+                    <Icon name="history" size={14} color={theme.textSecondary} />
+                    <Text variant="caption" color="textSecondary" style={{ flex: 1 }}>
+                      You’ve estimated this before, so we reused that result: instant, and no AI used.
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Re-estimate with AI"
+                      hitSlop={8}
+                      disabled={estimating || analyzing}
+                      onPress={reEstimate}>
+                      <Text variant="label" color="calories">
+                        Re-estimate
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
               </>
             )}
 
@@ -973,7 +1035,6 @@ export default function ReviewScreen() {
           ]}>
           <PrimaryCta
             title={`${existing ? 'Save changes' : 'Log meal'}${form.calories > 0 ? ` · ${form.calories} kcal` : ''}`}
-            icon="check"
             disabled={saving || (form.calories <= 0 && isNew)}
             onPress={save}
           />
